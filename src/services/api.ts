@@ -1,9 +1,16 @@
+import { PROVIDER_DEFAULTS } from '../data/providers'
 import type { GenerateRequest, GenerateResponse } from '../types'
 
-const OPENROUTER_API_URL = 'https://openrouter.ai/api/v1/chat/completions'
-
 export async function generateImage(request: GenerateRequest): Promise<GenerateResponse> {
-    // 构建OpenRouter API请求格式
+    const { provider } = request
+    const providerDefaults = PROVIDER_DEFAULTS[provider.id] ?? PROVIDER_DEFAULTS.openrouter
+    const configuredEndpoint = provider.baseUrl?.trim()
+    const endpoint = configuredEndpoint || providerDefaults.baseUrl
+    const configuredSelectedModel = provider.selectedModel?.trim()
+    const fallbackModel = configuredSelectedModel || providerDefaults.defaultModel
+    const configuredCustomModel = provider.customModel?.trim()
+    const model = configuredCustomModel || fallbackModel
+
     const messages = [
         {
             role: 'user',
@@ -17,44 +24,41 @@ export async function generateImage(request: GenerateRequest): Promise<GenerateR
         }
     ]
 
-    const openrouterPayload = {
-        model: 'google/gemini-2.5-flash-image-preview:free',
+    const payload = {
+        model,
         messages
     }
 
-    const response = await fetch(OPENROUTER_API_URL, {
+    const response = await fetch(endpoint, {
         method: 'POST',
         headers: {
-            Authorization: `Bearer ${request.apikey}`,
+            Authorization: `Bearer ${provider.apiKey}`,
             'Content-Type': 'application/json'
         },
-        body: JSON.stringify(openrouterPayload)
+        body: JSON.stringify(payload)
     })
 
     if (!response.ok) {
         const errorText = await response.text()
-        throw new Error(`OpenRouter API error: ${response.status} - ${errorText}`)
+        throw new Error(`${provider.name} API error: ${response.status} - ${errorText}`)
     }
 
     const data = await response.json()
 
     if (!data.choices?.[0]?.message) {
-        throw new Error('Invalid response from OpenRouter API')
+        throw new Error(`Invalid response from ${provider.name} API`)
     }
 
     const message = data.choices[0].message
 
-    // 检查是否返回图片
     if (message.images?.[0]?.image_url?.url) {
         return { imageUrl: message.images[0].image_url.url }
     }
 
-    // 检查content是否是base64图片
     if (typeof message.content === 'string' && message.content.startsWith('data:image/')) {
         return { imageUrl: message.content }
     }
 
-    // 如果是文本回复，抛出错误或返回文本
     if (typeof message.content === 'string' && message.content.trim()) {
         throw new Error(`Model returned text instead of image: ${message.content}`)
     }

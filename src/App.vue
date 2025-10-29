@@ -84,7 +84,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import ApiKeyInput from './components/ApiKeyInput.vue'
 import ImageUpload from './components/ImageUpload.vue'
 import StylePromptSelector from './components/StylePromptSelector.vue'
@@ -93,10 +93,13 @@ import ResultDisplay from './components/ResultDisplay.vue'
 import Footer from './components/Footer.vue'
 import { generateImage } from './services/api'
 import { styleTemplates } from './data/templates'
+import { DEFAULT_PROVIDER_ID, createDefaultProviderConfig } from './data/providers'
 import { LocalStorage } from './utils/storage'
-import type { GenerateRequest } from './types'
+import type { GenerateRequest, ProviderConfig, ProviderId } from './types'
 
-const apiKey = ref('')
+const selectedProviderId = ref<ProviderId>(DEFAULT_PROVIDER_ID)
+const providerConfig = ref<ProviderConfig>(createDefaultProviderConfig(DEFAULT_PROVIDER_ID))
+const apiKey = ref(providerConfig.value.apiKey)
 const selectedImages = ref<string[]>([])
 const selectedStyle = ref('')
 const customPrompt = ref('')
@@ -104,68 +107,119 @@ const isLoading = ref(false)
 const result = ref<string | null>(null)
 const error = ref<string | null>(null)
 const showApiSettings = ref(false)
+let hideSettingsTimeout: number | undefined
 
-// 组件挂载时从本地存储读取API密钥
 onMounted(() => {
-    const savedApiKey = LocalStorage.getApiKey()
-    if (savedApiKey) {
-        apiKey.value = savedApiKey
-        showApiSettings.value = false
-    } else {
-        // 如果没有API密钥，自动展开设置面板
-        showApiSettings.value = true
-    }
+    const storedProviderId = LocalStorage.getSelectedProviderId()
+    selectedProviderId.value = storedProviderId
+
+    const storedConfig = LocalStorage.getProviderConfig(storedProviderId)
+    providerConfig.value = { ...storedConfig }
+    apiKey.value = storedConfig.apiKey
+
+    showApiSettings.value = !apiKey.value.trim()
 })
 
-// 监听API密钥变化，自动保存到本地存储
 watch(
-    apiKey,
-    (newApiKey: string) => {
-        if (newApiKey.trim()) {
-            LocalStorage.saveApiKey(newApiKey)
-            // 当API密钥配置成功后，延迟关闭设置面板
-            setTimeout(() => {
-                showApiSettings.value = false
-            }, 1500)
+    selectedProviderId,
+    newProviderId => {
+        LocalStorage.setSelectedProviderId(newProviderId)
+        const storedConfig = LocalStorage.getProviderConfig(newProviderId)
+        providerConfig.value = { ...storedConfig }
+
+        if (apiKey.value !== storedConfig.apiKey) {
+            apiKey.value = storedConfig.apiKey
         }
-    },
-    { immediate: false }
+
+        if (!storedConfig.apiKey.trim()) {
+            showApiSettings.value = true
+        }
+    }
 )
 
-// 监听风格和提示词变化，清除之前的生成结果
+watch(
+    apiKey,
+    newApiKey => {
+        const trimmedApiKey = newApiKey.trim()
+
+        providerConfig.value = {
+            ...providerConfig.value,
+            apiKey: newApiKey
+        }
+
+        if (!trimmedApiKey) {
+            LocalStorage.clearProviderApiKey(selectedProviderId.value)
+            if (hideSettingsTimeout) {
+                window.clearTimeout(hideSettingsTimeout)
+                hideSettingsTimeout = undefined
+            }
+            showApiSettings.value = true
+            return
+        }
+
+        LocalStorage.saveProviderApiKey(selectedProviderId.value, newApiKey)
+
+        if (hideSettingsTimeout) {
+            window.clearTimeout(hideSettingsTimeout)
+        }
+
+        hideSettingsTimeout = window.setTimeout(() => {
+            showApiSettings.value = false
+            hideSettingsTimeout = undefined
+        }, 1500)
+    },
+    { flush: 'post' }
+)
+
 watch([selectedStyle, customPrompt], () => {
-    // 当用户改变风格或提示词时，清除之前的结果和错误
     if (result.value || error.value) {
         result.value = null
         error.value = null
     }
 })
 
-const canGenerate = computed(() => apiKey.value.trim() && selectedImages.value.length > 0 && (selectedStyle.value || customPrompt.value.trim()) && !isLoading.value)
+onBeforeUnmount(() => {
+    if (hideSettingsTimeout) {
+        window.clearTimeout(hideSettingsTimeout)
+        hideSettingsTimeout = undefined
+    }
+})
+
+const canGenerate = computed(
+    () =>
+        apiKey.value.trim() &&
+        selectedImages.value.length > 0 &&
+        (selectedStyle.value || customPrompt.value.trim()) &&
+        !isLoading.value
+)
 
 const handleGenerate = async () => {
     if (!canGenerate.value) return
 
     isLoading.value = true
     error.value = null
-    // 立即清除之前的结果，确保用户看到新的生成过程
     result.value = null
 
     try {
-        // 使用选中的样式模板或自定义提示词
-        const prompt = selectedStyle.value ? styleTemplates.find(t => t.id === selectedStyle.value)?.prompt || customPrompt.value : customPrompt.value
+        const prompt = selectedStyle.value
+            ? styleTemplates.find(t => t.id === selectedStyle.value)?.prompt || customPrompt.value
+            : customPrompt.value
+
+        const activeProvider: ProviderConfig = {
+            ...providerConfig.value,
+            apiKey: apiKey.value
+        }
 
         const request: GenerateRequest = {
             prompt,
             images: selectedImages.value,
-            apikey: apiKey.value
+            provider: activeProvider
         }
 
         const response = await generateImage(request)
         result.value = response.imageUrl
     } catch (err) {
         error.value = err instanceof Error ? err.message : '生成失败'
-        // 生成失败时也要清除结果
         result.value = null
     } finally {
         isLoading.value = false
