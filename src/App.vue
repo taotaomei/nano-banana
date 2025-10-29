@@ -1,13 +1,11 @@
 <template>
     <div class="min-h-screen bg-gradient-to-br from-yellow-200 via-yellow-300 to-orange-200 text-gray-900 relative overflow-hidden">
-        <!-- 香蕉装饰元素 -->
         <div class="absolute top-10 left-10 text-6xl opacity-20 animate-bounce">🍌</div>
         <div class="absolute top-32 right-20 text-4xl opacity-30 animate-pulse">🍌</div>
         <div class="absolute bottom-20 left-32 text-5xl opacity-25 animate-bounce delay-1000">🍌</div>
         <div class="absolute bottom-40 right-10 text-3xl opacity-20 animate-pulse delay-500">🍌</div>
 
         <div class="container mx-auto px-3 py-4 relative z-10">
-            <!-- Header -->
             <div class="relative mb-6">
                 <div class="bg-gradient-to-r from-orange-400 to-yellow-500 rounded-lg p-6 border-4 border-black shadow-lg">
                     <div class="text-center">
@@ -20,34 +18,34 @@
                 </div>
             </div>
 
-            <!-- API设置区域 -->
             <div class="mb-6">
                 <div class="flex justify-center">
                     <button
                         @click="showApiSettings = !showApiSettings"
                         :class="[
                             'px-6 py-3 rounded-lg border-4 border-black font-bold text-sm transition-all flex items-center gap-2 shadow-lg',
-                            apiKey ? 'bg-green-400 text-white hover:bg-green-500' : 'bg-red-400 text-white hover:bg-red-500 animate-pulse'
+                            isProviderConfigured ? 'bg-green-400 text-white hover:bg-green-500' : 'bg-red-400 text-white hover:bg-red-500 animate-pulse'
                         ]"
                     >
                         <span>🔑</span>
-                        <span v-if="!apiKey">需要配置API密钥</span>
-                        <span v-else>API密钥已配置</span>
+                        <span v-if="!isProviderConfigured">需要配置API提供商</span>
+                        <span v-else>{{ currentProviderName }} 已配置</span>
                         <svg :class="['w-4 h-4 transition-transform', showApiSettings ? 'rotate-180' : '']" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
                         </svg>
                     </button>
                 </div>
 
-                <!-- API设置折叠面板 -->
                 <div v-if="showApiSettings" class="mt-4 max-w-2xl mx-auto">
-                    <ApiKeyInput v-model="apiKey" />
+                    <ApiSettingsPanel
+                        v-model="providerConfig"
+                        @modelsUpdated="handleModelsUpdated"
+                        @modelsError="handleModelsError"
+                    />
                 </div>
             </div>
 
-            <!-- 主要内容区域：左右布局 -->
             <div class="grid lg:grid-cols-2 gap-4 lg:gap-6 mb-6 lg:items-stretch min-h-[400px]">
-                <!-- 左侧：上传图片 -->
                 <div class="flex flex-col h-full">
                     <div class="bg-pink-400 text-white font-bold px-4 py-2 rounded-t-lg border-4 border-black border-b-0 flex items-center gap-2">🍌 1. 上传图片</div>
                     <div class="flex-1">
@@ -55,7 +53,6 @@
                     </div>
                 </div>
 
-                <!-- 右侧：选择风格或自定义提示词 -->
                 <div class="flex flex-col h-full">
                     <div class="bg-gradient-to-r from-green-400 to-blue-500 text-white font-bold px-4 py-2 rounded-t-lg border-4 border-black border-b-0 flex items-center gap-2">
                         🎨 2. 选择风格或自定义提示词
@@ -66,26 +63,23 @@
                 </div>
             </div>
 
-            <!-- 生成按钮 -->
             <div class="mb-6">
                 <GenerateButton :loading="isLoading" :disabled="!canGenerate" @click="handleGenerate" />
             </div>
 
-            <!-- 生成结果区域：全宽 -->
             <div class="w-full">
                 <div class="bg-black text-white font-bold px-4 py-2 rounded-t-lg border-4 border-black border-b-0 flex items-center gap-2">✨ 3. 生成结果</div>
                 <ResultDisplay :result="result" :loading="isLoading" :error="error" />
             </div>
         </div>
 
-        <!-- Footer -->
         <Footer />
     </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue'
-import ApiKeyInput from './components/ApiKeyInput.vue'
+import ApiSettingsPanel from './components/ApiSettingsPanel.vue'
 import ImageUpload from './components/ImageUpload.vue'
 import StylePromptSelector from './components/StylePromptSelector.vue'
 import GenerateButton from './components/GenerateButton.vue'
@@ -93,10 +87,10 @@ import ResultDisplay from './components/ResultDisplay.vue'
 import Footer from './components/Footer.vue'
 import { generateImage } from './services/api'
 import { styleTemplates } from './data/templates'
+import { providerInfoMap } from './data/providers'
 import { LocalStorage } from './utils/storage'
-import type { GenerateRequest } from './types'
+import type { GenerateRequest, ProviderConfig, Model } from './types'
 
-const apiKey = ref('')
 const selectedImages = ref<string[]>([])
 const selectedStyle = ref('')
 const customPrompt = ref('')
@@ -105,78 +99,127 @@ const result = ref<string | null>(null)
 const error = ref<string | null>(null)
 const showApiSettings = ref(false)
 
-// 组件挂载时从本地存储读取API密钥
+const providerConfig = ref<ProviderConfig>({
+    provider: 'openrouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    apiKey: '',
+    selectedModel: '',
+    customModel: ''
+})
+
+const availableModels = ref<Model[]>([])
+
+const currentProviderName = computed(() => {
+    return providerInfoMap[providerConfig.value.provider].name
+})
+
+const isProviderConfigured = computed(() => {
+    return (
+        providerConfig.value.baseUrl.trim() &&
+        providerConfig.value.apiKey.trim() &&
+        (providerConfig.value.selectedModel || providerConfig.value.customModel.trim())
+    )
+})
+
+const effectiveModel = computed(() => {
+    return providerConfig.value.customModel.trim() || providerConfig.value.selectedModel
+})
+
+const canGenerate = computed(() => 
+    isProviderConfigured.value &&
+    selectedImages.value.length > 0 &&
+    (selectedStyle.value || customPrompt.value.trim()) &&
+    !isLoading.value
+)
+
 onMounted(() => {
-    const savedApiKey = LocalStorage.getApiKey()
-    if (savedApiKey) {
-        apiKey.value = savedApiKey
-        showApiSettings.value = false
-    } else {
-        // 如果没有API密钥，自动展开设置面板
+    const savedProvider = LocalStorage.getSelectedProvider()
+    if (savedProvider) {
+        providerConfig.value.provider = savedProvider
+        const savedConfig = LocalStorage.getProviderConfig(savedProvider)
+        if (savedConfig) {
+            providerConfig.value = savedConfig
+        } else {
+            providerConfig.value.baseUrl = providerInfoMap[savedProvider].defaultBaseUrl
+        }
+    }
+
+    const legacyApiKey = LocalStorage.getApiKey()
+    if (legacyApiKey && !providerConfig.value.apiKey) {
+        providerConfig.value.apiKey = legacyApiKey
+        providerConfig.value.baseUrl = providerInfoMap.openrouter.defaultBaseUrl
+        providerConfig.value.customModel = 'google/gemini-2.5-flash-image-preview:free'
+        LocalStorage.saveProviderConfig(providerConfig.value.provider, providerConfig.value)
+        LocalStorage.saveSelectedProvider(providerConfig.value.provider)
+    }
+
+    if (!isProviderConfigured.value) {
         showApiSettings.value = true
     }
 })
 
-// 监听API密钥变化，自动保存到本地存储
 watch(
-    apiKey,
-    (newApiKey: string) => {
-        if (newApiKey.trim()) {
-            LocalStorage.saveApiKey(newApiKey)
-            // 当API密钥配置成功后，延迟关闭设置面板
+    providerConfig,
+    (newConfig) => {
+        LocalStorage.saveProviderConfig(newConfig.provider, newConfig)
+        LocalStorage.saveSelectedProvider(newConfig.provider)
+
+        if (isProviderConfigured.value && showApiSettings.value) {
             setTimeout(() => {
                 showApiSettings.value = false
             }, 1500)
         }
     },
-    { immediate: false }
+    { deep: true }
 )
 
-// 监听风格和提示词变化，清除之前的生成结果
 watch([selectedStyle, customPrompt], () => {
-    // 当用户改变风格或提示词时，清除之前的结果和错误
     if (result.value || error.value) {
         result.value = null
         error.value = null
     }
 })
 
-const canGenerate = computed(() => apiKey.value.trim() && selectedImages.value.length > 0 && (selectedStyle.value || customPrompt.value.trim()) && !isLoading.value)
+const handleModelsUpdated = (models: Model[]) => {
+    availableModels.value = models
+}
+
+const handleModelsError = (errorMessage: string) => {
+    console.error('Models fetch error:', errorMessage)
+}
 
 const handleGenerate = async () => {
     if (!canGenerate.value) return
 
     isLoading.value = true
     error.value = null
-    // 立即清除之前的结果，确保用户看到新的生成过程
     result.value = null
 
     try {
-        // 使用选中的样式模板或自定义提示词
-        const prompt = selectedStyle.value ? styleTemplates.find(t => t.id === selectedStyle.value)?.prompt || customPrompt.value : customPrompt.value
+        const prompt = selectedStyle.value 
+            ? styleTemplates.find(t => t.id === selectedStyle.value)?.prompt || customPrompt.value 
+            : customPrompt.value
+
+        if (!effectiveModel.value) {
+            throw new Error('请选择或输入一个模型')
+        }
 
         const request: GenerateRequest = {
             prompt,
             images: selectedImages.value,
-            apikey: apiKey.value
+            provider: providerConfig.value.provider,
+            baseUrl: providerConfig.value.baseUrl,
+            apiKey: providerConfig.value.apiKey,
+            model: effectiveModel.value
         }
 
         const response = await generateImage(request)
         result.value = response.imageUrl
     } catch (err) {
         error.value = err instanceof Error ? err.message : '生成失败'
-        // 生成失败时也要清除结果
         result.value = null
     } finally {
         isLoading.value = false
     }
-}
-
-const handleReset = () => {
-    selectedImages.value = []
-    selectedStyle.value = ''
-    customPrompt.value = ''
-    result.value = null
-    error.value = null
 }
 </script>
